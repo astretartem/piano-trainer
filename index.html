@@ -44,6 +44,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent);vertical-
 #diag .row{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
 #diagLog{margin:8px 0 0;padding:8px;background:#0d1017;border-radius:8px;color:#b9c3d8;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;min-height:48px;white-space:pre-wrap}
 #diagInfo{margin-top:6px;color:var(--mute);font-size:13px}
+#diagNote{margin-top:4px;color:var(--mute);font-size:12px}
 
 .tab{flex:1;min-height:0;display:flex;flex-direction:column}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 14px;background:var(--bg);border-bottom:1px solid #202637}
@@ -110,6 +111,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent);vertical-
     <div class="seg" id="namesSeg"><button data-v="solfege">do re mi</button><button data-v="abc">C D E</button></div>
   </div>
   <div id="diagInfo"></div>
+  <div id="diagNote">Imported MIDI files and settings are saved in this browser profile. A guest or private window erases them when it is closed.</div>
   <pre id="diagLog">Key presses and connection events will appear here.</pre>
 </section>
 
@@ -189,7 +191,8 @@ const COL = { R:'#6aa9ff', L:'#ffb454', good:'#5fd39a', bad:'#ff6b6b' };
 
 const store = {
   get(k, d){ try{ const v = localStorage.getItem('pt.' + k); return v == null ? d : JSON.parse(v); }catch(e){ return d; } },
-  set(k, v){ try{ localStorage.setItem('pt.' + k, JSON.stringify(v)); return true; }catch(e){ return false; } }
+  set(k, v){ try{ localStorage.setItem('pt.' + k, JSON.stringify(v)); return true; }catch(e){ return false; } },
+  del(k){ try{ localStorage.removeItem('pt.' + k); }catch(e){} }
 };
 const cfg = Object.assign({
   names:'abc', localSound:false, tab:'fall', hands:'both', mode:'wait', tempo:100, metro:false, labels:true, song:'mary',
@@ -235,7 +238,13 @@ const diag = {
     const el = $('#diagInfo'); if(!el) return;
     el.textContent = 'Web MIDI: ' + (navigator.requestMIDIAccess ? 'yes' : 'no') +
       ' · secure context: ' + (window.isSecureContext ? 'yes' : 'no') +
-      ' · inside a frame: ' + (window.top !== window ? 'yes' : 'no');
+      ' · inside a frame: ' + (window.top !== window ? 'yes' : 'no') +
+      ' · saved MIDI files: ' + store.get('lib', []).length;
+    try{
+      if(navigator.storage && navigator.storage.persisted) navigator.storage.persisted().then(p => {
+        el.textContent += ' · storage: ' + (p ? 'persistent' : 'the browser may clear it');
+      }, () => {});
+    }catch(e){}
   }
 };
 
@@ -270,8 +279,13 @@ const synth = {
 
 /* ---------- keys from the piano and from the screen ---------- */
 const input = {
-  held: new Set(), mode: null,
+  held: new Set(), mode: null, lastOn: {},
   on(n, vel, src){
+    if(src === 'midi'){
+      const now = performance.now(), l = this.lastOn[n];
+      if(l !== undefined && now - l < 12){ diag.log('duplicate of key ' + n + ' ignored (' + Math.round(now - l) + ' ms)'); return; }
+      this.lastOn[n] = now;
+    }
     this.held.add(n); kb.pressed.add(n);
     diag.log('▼ ' + n + ' ' + noteName(n, true) + ' velocity ' + vel + ' (' + (src === 'midi' ? 'piano' : 'screen') + ')');
     if(src === 'touch' || cfg.localSound) synth.play(n, 0.9, 0, vel / 127);
@@ -470,6 +484,33 @@ function compileUser(u){
   return { id: u.id, title: u.title, level: 'your file', bpm: u.bpm, ts: u.ts, events: evs, user: true };
 }
 
+/* ---------- saved MIDI library (localStorage, one key per song) ---------- */
+const lib = {
+  ids(){ const a = store.get('lib', []); return Array.isArray(a) ? a : []; },
+  all(){ return this.ids().map(id => store.get('song.' + id, null)).filter(r => r && r.id && Array.isArray(r.ev)); },
+  add(rec){
+    if(!store.set('song.' + rec.id, rec) || !store.get('song.' + rec.id, null)){ store.del('song.' + rec.id); return false; }
+    const ids = this.ids(); ids.push(rec.id);
+    if(!store.set('lib', ids)){ store.del('song.' + rec.id); return false; }
+    try{
+      if(navigator.storage && navigator.storage.persist) navigator.storage.persist().then(
+        ok => diag.log('persistent storage: ' + (ok ? 'granted' : 'not granted, the browser may clear it')), () => {});
+    }catch(e){}
+    return true;
+  },
+  remove(id){ store.del('song.' + id); store.set('lib', this.ids().filter(x => x !== id)); },
+  migrate(){   // songs saved by the first version lived in one list under "songs"
+    const old = store.get('songs', null);
+    if(!Array.isArray(old)) return;
+    let ok = true;
+    for(const rec of old){
+      if(!rec || !rec.id || !Array.isArray(rec.ev) || this.ids().includes(rec.id)) continue;
+      if(!this.add(rec)) ok = false;
+    }
+    if(ok) store.del('songs');
+  }
+};
+
 /* ---------- MIDI file reader (SMF) ---------- */
 function parseMidi(buf){
   const dv = new DataView(buf); let p = 0;
@@ -536,11 +577,12 @@ const WIN = 0.5;       // hit window, in beats
 const COUNTIN = 4;
 const fall = {
   song: null, evs: [], steps: [], si: 0, got: new Set(), errors: 0, view: 0, finished: false,
-  run: null, hits: 0, deltas: [], endBeat: 0, stage: null, g: null, W: 0, H: 0, dpr: 1, lastBi: -99,
+  run: null, hits: 0, deltas: [], endBeat: 0, stage: null, g: null, W: 0, H: 0, dpr: 1, lastBi: -99, fx: [], cache: null,
 
   init(){
     this.stage = $('#stage'); this.g = this.stage.getContext('2d');
     new ResizeObserver(() => this.resize()).observe(this.stage);
+    lib.migrate(); this.cache = lib.all();
     this.fillSongs();
     seg('#handSeg', cfg.hands, v => { cfg.hands = v; saveCfg(); this.reset(); });
     seg('#modeSeg', cfg.mode, v => { cfg.mode = v; saveCfg(); this.reset(); this.ui(); });
@@ -565,7 +607,7 @@ const fall = {
   },
   enter(){ this.resize(); this.applyRange(); },
   leave(){ this.stop(); },
-  userSongs(){ return store.get('songs', []); },
+  userSongs(){ return this.cache || (this.cache = lib.all()); },
   fillSongs(sel){
     const el = $('#songSel'); el.innerHTML = '';
     const g1 = document.createElement('optgroup'); g1.label = 'Built-in';
@@ -573,8 +615,8 @@ const fall = {
     el.appendChild(g1);
     const us = this.userSongs();
     if(us.length){
-      const g2 = document.createElement('optgroup'); g2.label = 'My MIDI files';
-      us.forEach(s => { const o = document.createElement('option'); o.value = s.id; o.textContent = s.title; g2.appendChild(o); });
+      const g2 = document.createElement('optgroup'); g2.label = 'My MIDI files (' + us.length + ')';
+      us.forEach(s => { const o = document.createElement('option'); o.value = s.id; o.textContent = s.title + (s.unsaved ? ' (not saved)' : ''); g2.appendChild(o); });
       el.appendChild(g2);
     }
     if(sel) el.value = sel;
@@ -607,10 +649,21 @@ const fall = {
   reset(){
     this.stop();
     this.evs.forEach(e => e.s = 0);
-    this.steps = this.buildSteps(); this.si = 0; this.got.clear(); this.errors = 0; this.hits = 0; this.deltas = [];
+    this.steps = this.buildSteps(); this.si = 0; this.got.clear(); this.errors = 0; this.hits = 0; this.deltas = []; this.fx = [];
+    this.setWindows();
     this.finished = false; this.endBeat = this.evs.reduce((m, e) => Math.max(m, e.t + e.d), 0);
     this.view = this.steps.length ? this.steps[0].t : 0;
     $('#overlay').hidden = true; this.status();
+  },
+  setWindows(){
+    // a press may only match a note inside that note's own window; repeats of one key never share a window
+    const last = new Map();
+    this.evs.forEach(e => { e.win = WIN; });
+    for(const e of this.evs.filter(x => this.isActive(x)).sort((a, b) => a.t - b.t)){
+      const p = last.get(e.n);
+      if(p){ const w = Math.min(WIN, Math.max(0.12, (e.t - p.t) * 0.5)); p.win = Math.min(p.win, w); e.win = Math.min(e.win, w); }
+      last.set(e.n, e);
+    }
   },
   stop(){ this.run = null; $('#listenBtn').textContent = 'Listen'; },
   ui(){
@@ -638,7 +691,7 @@ const fall = {
     for(const e of this.evs){
       if(e.s !== 0 || !this.isActive(e)) continue;
       if(r.auto){ if(e.t <= beat){ e.s = 1; synth.play(e.n, Math.max(0.2, Math.min(2.5, e.d / this.speed() * 0.95)), 0, 0.8); } }
-      else if(e.t < beat - WIN){ e.s = 2; }
+      else if(e.t < beat - e.win){ e.s = 2; }
     }
     if(beat > this.endBeat + 1) this.finish();
   },
@@ -663,15 +716,15 @@ const fall = {
     if(cfg.mode === 'wait' && !this.run){
       const st = this.steps[this.si]; if(!st) return;
       if(st.notes.includes(n)){
-        this.got.add(n); st.evs.forEach(e => { if(e.n === n) e.s = 1; }); kb.flashNote(n, COL.good, 260);
+        this.got.add(n); st.evs.forEach(e => { if(e.n === n) e.s = 1; }); kb.flashNote(n, COL.good, 110); this.fx.push({ n, t: performance.now(), c: COL.good });
         if(this.got.size >= st.notes.length) this.advance();
-      }else{ this.errors++; kb.flashNote(n, COL.bad, 320); }
+      }else{ this.errors++; kb.flashNote(n, COL.bad, 320); this.fx.push({ n, t: performance.now(), c: COL.bad }); }
       this.status();
     }else if(cfg.mode === 'timed' && this.run && !this.run.auto){
       const beat = this.view; let best = null;
-      for(const e of this.evs){ if(e.s === 0 && e.n === n && this.isActive(e) && Math.abs(e.t - beat) <= WIN && (!best || Math.abs(e.t - beat) < Math.abs(best.t - beat))) best = e; }
-      if(best){ best.s = 1; this.hits++; this.deltas.push(beat - best.t); kb.flashNote(n, COL.good, 260); }
-      else { this.errors++; kb.flashNote(n, COL.bad, 320); }
+      for(const e of this.evs){ if(e.s === 0 && e.n === n && this.isActive(e) && Math.abs(e.t - beat) <= e.win && (!best || Math.abs(e.t - beat) < Math.abs(best.t - beat))) best = e; }
+      if(best){ best.s = 1; this.hits++; this.deltas.push(beat - best.t); kb.flashNote(n, COL.good, 110); this.fx.push({ n, t: performance.now(), c: COL.good }); }
+      else { this.errors++; kb.flashNote(n, COL.bad, 320); this.fx.push({ n, t: performance.now(), c: COL.bad }); }
       this.status();
     }
   },
@@ -696,22 +749,16 @@ const fall = {
       const title = file.name.replace(/\.(mid|midi)$/i, '');
       const id = 'u' + Date.now().toString(36);
       const rec = { id, title, bpm: res.bpm, ts: res.ts, ev: res.events.map(e => [e.t, e.d, e.n, e.h === 'R' ? 1 : 0]) };
-      const list = this.userSongs(); list.push(rec);
-      let saved = store.set('songs', list);
-      while(!saved && list.length > 1){ list.shift(); saved = store.set('songs', list); }
-      this.fillSongs();
-      if(saved) this.loadSong(id);
-      else{
-        // browser storage is full: the song works until the page is closed
-        const o = document.createElement('option'); o.value = id; o.textContent = title + ' (not saved)'; $('#songSel').appendChild(o);
-        this.song = compileUser(rec); this.evs = this.song.events; $('#songSel').value = id; $('#delSong').hidden = true; this.applyRange(); this.reset();
-      }
+      const saved = lib.add(rec); if(!saved) rec.unsaved = true;
+      this.userSongs().push(rec);
+      this.fillSongs(); this.loadSong(id);
+      if(!saved) alert_('The song works now, but the browser would not keep it: storage is full or blocked. Your other songs were kept. Delete one you no longer need and import this file again.');
       diag.log('Loaded "' + title + '": ' + res.events.length + ' notes, ' + res.bpm + ' bpm' + (res.cut ? ' (trimmed to 6000 notes)' : ''));
     }catch(e){ alert_(e.message || String(e)); }
     $('#midiFile').value = '';
   },
   deleteSong(){
-    const id = cfg.song; const list = this.userSongs().filter(s => s.id !== id); store.set('songs', list);
+    const id = cfg.song; lib.remove(id); this.cache = this.userSongs().filter(s => s.id !== id);
     this.fillSongs(); this.loadSong(BUILTIN[0].id);
   },
 
@@ -720,7 +767,7 @@ const fall = {
     if(this.run) this.tickRun(now);
     else if(cfg.mode === 'wait'){
       const st = this.steps[Math.min(this.si, this.steps.length - 1)];
-      if(st) this.view += (st.t - this.view) * Math.min(1, dt * 9);
+      if(st) this.view += (st.t - this.view) * Math.min(1, dt * 16);
     }else if(!this.finished){ this.view += (0 - this.view) * Math.min(1, dt * 9); }
     // targets on the keyboard
     const tg = new Map();
@@ -753,20 +800,29 @@ const fall = {
     g.textAlign = 'center'; g.textBaseline = 'middle';
     for(const e of this.evs){
       const k = kb.rect(e.n); if(!k) continue;
-      const y1 = yOf(e.t), y0 = y1 - Math.max(12, e.d * ppb) + 3;
+      const y1 = yOf(e.t), full = Math.max(16, e.d * ppb), y0 = y1 - full + Math.max(6, Math.min(12, full * 0.18));
       if(y0 > H || y1 < 0) continue;
       const act = this.isActive(e);
       let color = COL[e.h], alpha = act ? 0.95 : 0.22;
       if(e.s === 1){ color = COL.good; alpha = 0.5; } else if(e.s === 2){ color = COL.bad; alpha = 0.35; }
       const x = k.x + (k.black ? 1 : 3), w = k.w - (k.black ? 2 : 6), h = y1 - y0;
-      g.globalAlpha = alpha; g.fillStyle = color; roundRect(g, x, y0, w, h, 7); g.fill(); g.globalAlpha = 1;
+      g.globalAlpha = alpha; g.fillStyle = color; roundRect(g, x, y0, w, h, 7); g.fill();
+      g.fillStyle = 'rgba(255,255,255,.6)'; roundRect(g, x, y1 - 6, w, 6, 3); g.fill();
+      g.globalAlpha = 1; g.strokeStyle = '#0a0d14'; g.lineWidth = 2; roundRect(g, x, y0, w, h, 7); g.stroke();
       if(cur && cur.evs.includes(e) && e.s === 0){ g.strokeStyle = '#fff'; g.lineWidth = 2; roundRect(g, x, y0, w, h, 7); g.stroke(); }
       if(cfg.labels && act && h >= 22 && w >= 18 && e.s === 0){
         g.fillStyle = '#0c1220'; g.font = '700 ' + Math.max(11, Math.min(16, w * 0.4)) + 'px system-ui,sans-serif';
-        g.fillText(noteName(e.n), x + w / 2, y1 - 12);
+        g.fillText(noteName(e.n), x + w / 2, y1 - 15);
       }
     }
     g.fillStyle = '#d7deef'; g.fillRect(0, H - 3, W, 3);
+    const nowT = performance.now();
+    this.fx = this.fx.filter(f => nowT - f.t < 420);
+    for(const f of this.fx){
+      const k = kb.rect(f.n); if(!k) continue; const a = (nowT - f.t) / 420;
+      g.globalAlpha = (1 - a) * 0.9; g.strokeStyle = f.c; g.lineWidth = 3; g.beginPath();
+      g.ellipse(k.x + k.w / 2, H - 22, 12 + a * 40, 7 + a * 22, 0, 0, 7); g.stroke(); g.globalAlpha = 1;
+    }
     if(this.run && !this.run.auto && view < 0){
       g.fillStyle = 'rgba(255,255,255,.9)'; g.font = '700 64px system-ui,sans-serif'; g.fillText(String(Math.ceil(-view)), W / 2, H * 0.4);
     }
