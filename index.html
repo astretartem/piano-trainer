@@ -46,6 +46,25 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent);vertical-
 #diagInfo{margin-top:6px;color:var(--mute);font-size:13px}
 #diagNote{margin-top:4px;color:var(--mute);font-size:12px}
 
+.step{display:inline-flex;align-items:center;gap:4px}
+.step button{min-width:44px;padding:0;font-size:20px}
+.step b{min-width:2.2em;text-align:center;font-variant-numeric:tabular-nums}
+#loopBox,#tempoBox{display:inline-flex;align-items:center;gap:6px}
+#tempoVal{display:inline-block;min-width:3.2em;font-variant-numeric:tabular-nums}
+#songSel{max-width:300px}
+#pinBtn[aria-pressed=true]{background:var(--l);border-color:var(--l)}
+#trackDlg{width:min(780px,94vw);max-height:92vh;padding:0;border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--ink)}
+#trackDlg[open]{display:flex;flex-direction:column}
+#trackDlg::backdrop{background:rgba(6,8,12,.72)}
+#trackDlg h2{margin:0;font-size:20px}
+#trackDlg p{margin:4px 0 0;color:var(--mute);font-size:14px}
+.dlgHead,.dlgFoot{padding:12px 16px;flex:none}
+.dlgFoot{display:flex;align-items:center;justify-content:flex-end;gap:10px;border-top:1px solid var(--line)}
+#trackMsg{margin-right:auto;color:var(--mute);font-size:14px}
+#trackList{overflow:auto;padding:0 16px;flex:1;min-height:0}
+.trk{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 0;border-top:1px solid var(--line)}
+.trkName{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+.trkName small{display:block;color:var(--mute);font-size:13px}
 .tab{flex:1;min-height:0;display:flex;flex-direction:column}
 .bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:8px 14px;background:var(--bg);border-bottom:1px solid #202637}
 .seg{display:inline-flex;gap:0;border-radius:10px;overflow:hidden}
@@ -119,14 +138,25 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent);vertical-
   <section id="tab-fall" class="tab" hidden>
     <div class="bar">
       <select id="songSel" aria-label="Song"></select>
+      <button id="pinBtn" aria-pressed="false">☆ Pin</button>
+      <button id="trackBtn" hidden>Tracks</button>
       <button id="delSong" hidden>Delete</button>
       <label class="btn" for="midiFile">＋ MIDI file</label>
       <input id="midiFile" type="file" accept=".mid,.midi,audio/midi,audio/x-midi" hidden>
       <div class="seg" id="handSeg"><button data-v="both">Both hands</button><button data-v="R">Right</button><button data-v="L">Left</button></div>
       <div class="seg" id="modeSeg"><button data-v="wait">Wait for note</button><button data-v="timed">In tempo</button></div>
-      <label id="tempoBox">Tempo <input type="range" id="tempo" min="30" max="150" step="5"> <b id="tempoVal"></b></label>
+      
       <button id="startBtn" class="primary">Restart</button>
       <button id="listenBtn">Listen</button>
+      <button id="loopBtn" aria-pressed="false">Loop</button>
+      <div id="loopBox" hidden>Bars
+        <span class="step"><button id="loA" aria-label="Start one bar earlier">−</button><b id="loVal"></b><button id="loB" aria-label="Start one bar later">+</button></span> to
+        <span class="step"><button id="hiA" aria-label="End one bar earlier">−</button><b id="hiVal"></b><button id="hiB" aria-label="End one bar later">+</button></span>
+      </div>
+      <div id="tempoBox">
+        <div class="seg" id="speedSeg" aria-label="Speed"><button data-v="50">50%</button><button data-v="75">75%</button><button data-v="100">100%</button></div>
+        <input type="range" id="tempo" min="20" max="150" step="5" aria-label="Speed"> <b id="tempoVal"></b>
+      </div>
       <label class="chk"><input type="checkbox" id="optLabels"> Note names</label>
       <label class="chk" id="metroBox"><input type="checkbox" id="optMetro"> Metronome</label>
     </div>
@@ -178,6 +208,11 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent);vertical-
   </section>
 </div>
 
+<dialog id="trackDlg" aria-labelledby="trackTitle">
+  <div class="dlgHead"><h2 id="trackTitle">Which parts do you want to play?</h2><p id="trackSub"></p></div>
+  <div id="trackList"></div>
+  <div class="dlgFoot"><span id="trackMsg"></span><button id="trackCancel">Cancel</button><button id="trackOk" class="primary">Use these parts</button></div>
+</dialog>
 <canvas id="kb" aria-label="Keyboard: you can play it with your fingers"></canvas>
 
 <script>
@@ -480,8 +515,33 @@ function compileBuiltin(def){
   return { id: def.id, title: def.title, level: def.level, bpm: def.bpm, ts: def.ts, events: evs, user: false };
 }
 function compileUser(u){
-  const evs = u.ev.map(a => ({ t: a[0], d: a[1], n: a[2], h: a[3] ? 'R' : 'L', s: 0 }));
+  const evs = u.parts ? pickParts(u) : u.ev.map(a => ({ t: a[0], d: a[1], n: a[2], h: a[3] ? 'R' : 'L', s: 0 }));
   return { id: u.id, title: u.title, level: 'your file', bpm: u.bpm, ts: u.ts, events: evs, user: true };
+}
+
+// hand of a part: R, L, S (split at middle C) or - (left out)
+function pickParts(u){
+  const evs = [], last = new Map();
+  for(const [t, d, n, pi] of u.ev){
+    const hand = u.parts[pi].hand; if(hand === '-') continue;
+    const p = last.get(n);
+    if(p && t - p.t < 0.05){ p.d = Math.max(p.d, d); continue; }   // two parts double the same key: one press
+    const e = { t, d, n, h: hand === 'S' ? (n >= 60 ? 'R' : 'L') : hand, s: 0 };
+    evs.push(e); last.set(n, e);
+  }
+  if(evs.length){   // drop silent bars at the start, but keep notes in their place inside the bar
+    const t0 = Math.floor((evs[0].t + LOOP_EPS) / u.ts) * u.ts;
+    evs.forEach(e => { e.t = Math.round((e.t - t0) * 1000) / 1000; });
+  }
+  return evs;
+}
+function defaultHands(parts){
+  const byPitch = list => list.forEach(p => { p.hand = p.mean >= 58 ? 'R' : 'L'; });
+  const pair = list => { const [a, b] = list; a.hand = a.mean >= b.mean ? 'R' : 'L'; b.hand = a.hand === 'R' ? 'L' : 'R'; };
+  const set = list => { list.length === 1 ? list[0].hand = 'S' : list.length === 2 ? pair(list) : byPitch(list); };
+  parts.forEach(p => { p.hand = '-'; });
+  const piano = parts.filter(p => p.piano);
+  set(parts.length > 2 && piano.length ? piano : parts);
 }
 
 /* ---------- saved MIDI library (localStorage, one key per song) ---------- */
@@ -498,6 +558,7 @@ const lib = {
     }catch(e){}
     return true;
   },
+  update(rec){ return store.set('song.' + rec.id, rec); },
   remove(id){ store.del('song.' + id); store.set('lib', this.ids().filter(x => x !== id)); },
   migrate(){   // songs saved by the first version lived in one list under "songs"
     const old = store.get('songs', null);
@@ -512,6 +573,8 @@ const lib = {
 };
 
 /* ---------- MIDI file reader (SMF) ---------- */
+const GM = ['Piano','Bells / mallets','Organ','Guitar','Bass','Strings','Strings / choir','Brass','Reed','Flute / pipe','Synth lead','Synth pad','Synth effect','World','Percussion','Sound effect'];
+const MAX_NOTES = 30000;
 function parseMidi(buf){
   const dv = new DataView(buf); let p = 0;
   const u8 = () => dv.getUint8(p++);
@@ -521,12 +584,12 @@ function parseMidi(buf){
   const hl = dv.getUint32(p); p += 4;
   p += 2; const ntr = dv.getUint16(p); p += 2; const div = dv.getUint16(p); p += 2; p += hl - 6;
   if(div & 0x8000) throw new Error('SMPTE timing is not supported');
-  let tempo = null, ts = null; const tracks = [];
+  let tempo = null, ts = null; const tracks = [], prog = {};
   for(let ti = 0; ti < ntr && p + 8 <= dv.byteLength; ti++){
     const id = tag(), len = dv.getUint32(p); p += 4;
     const end = Math.min(dv.byteLength, p + len);
     if(id !== 'MTrk'){ p = end; continue; }
-    let tick = 0, run = 0; const open = new Map(), notes = [];
+    let tick = 0, run = 0, name = ''; const open = new Map(), byCh = new Map();
     while(p < end){
       tick += vlq();
       let st = dv.getUint8(p);
@@ -535,49 +598,54 @@ function parseMidi(buf){
         const type = u8(), l = vlq();
         if(type === 0x51 && tempo === null && l === 3) tempo = (dv.getUint8(p) << 16) | (dv.getUint8(p + 1) << 8) | dv.getUint8(p + 2);
         else if(type === 0x58 && ts === null && l >= 2) ts = [dv.getUint8(p), 1 << dv.getUint8(p + 1)];
+        else if(type === 0x03 && !name) name = new TextDecoder().decode(new Uint8Array(buf, p, Math.min(l, end - p))).replace(/[\u0000-\u001f\ufffd]/g, '').trim().slice(0, 60);
         p += l;
       }else if(st === 0xf0 || st === 0xf7){
         p += vlq();
       }else{
         const cmd = st & 0xf0, ch = st & 0x0f, a = u8(), b = (cmd === 0xc0 || cmd === 0xd0) ? 0 : u8();
+        if(cmd === 0xc0 && prog[ch] === undefined) prog[ch] = a;
         if(ch !== 9){
           const key = ch * 128 + a;
           if(cmd === 0x90 && b > 0){ if(!open.has(key)) open.set(key, []); open.get(key).push(tick); }
           else if(cmd === 0x80 || (cmd === 0x90 && b === 0)){
             const stack = open.get(key);
-            if(stack && stack.length){ const s0 = stack.shift(); notes.push({ n: a, t: s0, d: Math.max(1, tick - s0) }); }
+            if(stack && stack.length){ const s0 = stack.shift(); if(!byCh.has(ch)) byCh.set(ch, []); byCh.get(ch).push({ n: a, t: s0, d: Math.max(1, tick - s0) }); }
           }
         }
       }
     }
     p = end;
-    if(notes.length) tracks.push(notes);
+    for(const [ch, notes] of byCh) tracks.push({ name, ch, notes });
   }
   if(!tracks.length) throw new Error('No notes were found in the file');
   const bpm = tempo ? Math.round(60000000 / tempo) : 100;
   const beatsPerBar = ts ? Math.max(1, Math.round(ts[0] * 4 / ts[1])) : 4;
-  // hands: tracks with a high mean pitch go to the right hand, low ones to the left; a single track is split at middle C
-  const mean = tr => tr.reduce((s, x) => s + x.n, 0) / tr.length;
-  let evs = [];
-  if(tracks.length === 1){
-    for(const x of tracks[0]) evs.push({ t: x.t / div, d: x.d / div, n: x.n, h: x.n >= 60 ? 'R' : 'L' });
-  }else{
-    for(const tr of tracks){ const h = mean(tr) >= 58 ? 'R' : 'L'; for(const x of tr) evs.push({ t: x.t / div, d: x.d / div, n: x.n, h }); }
-  }
-  let cut = false;
-  evs.sort((a, b) => a.t - b.t || a.n - b.n);
-  if(evs.length > 6000){ evs = evs.slice(0, 6000); cut = true; }
-  const t0 = evs[0].t; // drop the silence at the start
-  evs.forEach(e => { e.t = Math.round((e.t - t0) * 1000) / 1000; e.d = Math.round(e.d * 1000) / 1000; });
-  return { bpm, ts: beatsPerBar, events: evs, cut };
+  let ev = [];
+  const parts = tracks.map((tr, i) => {
+    let lo = 127, hi = 0, sum = 0;
+    for(const x of tr.notes){
+      lo = Math.min(lo, x.n); hi = Math.max(hi, x.n); sum += x.n;
+      ev.push([Math.round(x.t / div * 1000) / 1000, Math.round(x.d / div * 1000) / 1000, x.n, i]);
+    }
+    const pr = prog[tr.ch], inst = pr === undefined ? '' : GM[pr >> 3];
+    return { name: tr.name || inst || 'Part ' + (i + 1), inst, count: tr.notes.length, lo, hi, mean: Math.round(sum / tr.notes.length),
+      piano: /piano|keys|keyboard/i.test(tr.name) || inst === 'Piano' };
+  });
+  ev.sort((a, b) => a[0] - b[0] || a[2] - b[2]);
+  const cut = ev.length > MAX_NOTES; if(cut) ev = ev.slice(0, MAX_NOTES);
+  defaultHands(parts);
+  return { bpm, ts: beatsPerBar, parts, ev, cut };
 }
 
 /* ---------- falling notes mode ---------- */
 const WIN = 0.5;       // hit window, in beats
 const COUNTIN = 4;
+const LOOP_EPS = 0.06; // a note played this little before the bar line still belongs to the bar
 const fall = {
   song: null, evs: [], steps: [], si: 0, got: new Set(), errors: 0, view: 0, finished: false,
   run: null, hits: 0, deltas: [], endBeat: 0, stage: null, g: null, W: 0, H: 0, dpr: 1, lastBi: -99, fx: [], cache: null,
+  loop: null, lap: 1, lastLap: '',   // loop = { a, b }: first and last bar, counted from 1
 
   init(){
     this.stage = $('#stage'); this.g = this.stage.getContext('2d');
@@ -587,7 +655,13 @@ const fall = {
     seg('#handSeg', cfg.hands, v => { cfg.hands = v; saveCfg(); this.reset(); });
     seg('#modeSeg', cfg.mode, v => { cfg.mode = v; saveCfg(); this.reset(); this.ui(); });
     const tempo = $('#tempo'); tempo.value = cfg.tempo;
-    tempo.addEventListener('input', () => { cfg.tempo = +tempo.value; saveCfg(); this.ui(); });
+    tempo.addEventListener('input', () => { this.setTempo(+tempo.value); });
+    $('#speedSeg').addEventListener('click', e => { const b = e.target.closest('button'); if(b) this.setTempo(+b.dataset.v); });
+    $('#loopBtn').addEventListener('click', () => this.toggleLoop());
+    [['#loA', 'a', -1], ['#loB', 'a', 1], ['#hiA', 'b', -1], ['#hiB', 'b', 1]].forEach(([id, k, d]) => $(id).addEventListener('click', () => this.moveLoop(k, d)));
+    $('#pinBtn').addEventListener('click', () => this.togglePin());
+    $('#trackBtn').addEventListener('click', () => picker.open(this.userSongs().find(u => u.id === cfg.song)));
+    picker.init();
     $('#optLabels').checked = cfg.labels; kb.names = cfg.labels;
     $('#optLabels').addEventListener('change', e => { cfg.labels = e.target.checked; kb.names = cfg.labels; saveCfg(); });
     $('#optMetro').checked = cfg.metro;
@@ -608,17 +682,26 @@ const fall = {
   enter(){ this.resize(); this.applyRange(); },
   leave(){ this.stop(); },
   userSongs(){ return this.cache || (this.cache = lib.all()); },
+  pins(){ const a = store.get('pins', []); return Array.isArray(a) ? a : []; },
+  togglePin(){
+    const id = cfg.song, a = this.pins();
+    store.set('pins', a.includes(id) ? a.filter(x => x !== id) : a.concat(id));
+    this.fillSongs(id); this.ui();
+  },
   fillSongs(sel){
-    const el = $('#songSel'); el.innerHTML = '';
-    const g1 = document.createElement('optgroup'); g1.label = 'Built-in';
-    BUILTIN.forEach(s => { const o = document.createElement('option'); o.value = s.id; o.textContent = s.title + ' · ' + s.level; g1.appendChild(o); });
-    el.appendChild(g1);
-    const us = this.userSongs();
-    if(us.length){
-      const g2 = document.createElement('optgroup'); g2.label = 'My MIDI files (' + us.length + ')';
-      us.forEach(s => { const o = document.createElement('option'); o.value = s.id; o.textContent = s.title + (s.unsaved ? ' (not saved)' : ''); g2.appendChild(o); });
-      el.appendChild(g2);
-    }
+    const el = $('#songSel'), pins = this.pins(); el.innerHTML = '';
+    const us = this.userSongs().map(s => ({ id: s.id, text: s.title + (s.unsaved ? ' (not saved)' : '') }));
+    const bs = BUILTIN.map(s => ({ id: s.id, text: s.title + ' · ' + s.level }));
+    const group = (label, list) => {
+      if(!list.length) return;
+      const g = document.createElement('optgroup'); g.label = label;
+      list.forEach(s => { const o = document.createElement('option'); o.value = s.id; o.textContent = s.text; g.appendChild(o); });
+      el.appendChild(g);
+    };
+    const free = list => list.filter(s => !pins.includes(s.id));
+    group('★ Pinned', pins.map(id => us.concat(bs).find(s => s.id === id)).filter(Boolean));
+    group('Built-in', free(bs));
+    group('My MIDI files', free(us));
     if(sel) el.value = sel;
   },
   loadSong(id){
@@ -629,14 +712,41 @@ const fall = {
     if(!song){ song = compileBuiltin(BUILTIN[0]); id = song.id; }
     this.song = song; this.evs = song.events; cfg.song = id; saveCfg();
     $('#songSel').value = id; $('#delSong').hidden = !song.user;
-    this.applyRange(); this.reset();
+    const u = song.user && this.userSongs().find(s => s.id === id); $('#trackBtn').hidden = !(u && u.parts);
+    this.loop = null; this.applyRange(); this.reset(); this.ui();
   },
   applyRange(){
     if(!this.evs.length) return;
     let a = 127, b = 0; for(const e of this.evs){ if(e.n < a) a = e.n; if(e.n > b) b = e.n; }
     const r = autoRange(a, b, 36); kb.setRange(r[0], r[1]);
   },
-  isActive(e){ return cfg.hands === 'both' || e.h === cfg.hands; },
+  isActive(e){ return (cfg.hands === 'both' || e.h === cfg.hands) && (!this.loop || (e.t >= this.from() - LOOP_EPS && e.t < this.to() - LOOP_EPS)); },
+
+  /* loop over whole bars */
+  from(){ return this.loop ? (this.loop.a - 1) * this.song.ts : 0; },
+  to(){ return this.loop ? this.loop.b * this.song.ts : this.endBeat; },
+  barOf(t){ return Math.max(1, Math.floor((t + LOOP_EPS) / this.song.ts) + 1); },
+  bars(){ return this.evs.length ? this.barOf(this.evs[this.evs.length - 1].t) : 1; },
+  toggleLoop(){
+    if(this.loop) this.loop = null;
+    else{
+      const n = this.bars(), old = store.get('loops', {})[this.song.id], a = Math.min(n, this.barOf(this.view));
+      this.loop = old && old[0] >= 1 && old[0] <= old[1] && old[1] <= n ? { a: old[0], b: old[1] } : { a, b: Math.min(n, a + 1) };
+    }
+    this.reset(); this.ui();
+  },
+  moveLoop(k, d){
+    const l = this.loop; if(!l) return;
+    l[k] = Math.max(1, Math.min(this.bars(), l[k] + d));
+    if(l.a > l.b){ if(k === 'a') l.b = l.a; else l.a = l.b; }
+    const all = store.get('loops', {}); all[this.song.id] = [l.a, l.b]; store.set('loops', all);
+    this.reset(); this.ui();
+  },
+  nextLap(summary){
+    this.lap++; this.lastLap = summary;
+    this.evs.forEach(e => { e.s = 0; }); this.si = 0; this.got.clear(); this.errors = 0; this.hits = 0; this.deltas = [];
+  },
+  setTempo(v){ cfg.tempo = v; saveCfg(); this.ui(); },
   buildSteps(){
     const act = this.evs.filter(e => this.isActive(e)).sort((a, b) => a.t - b.t || a.n - b.n);
     const steps = []; let cur = null;
@@ -651,8 +761,8 @@ const fall = {
     this.evs.forEach(e => e.s = 0);
     this.steps = this.buildSteps(); this.si = 0; this.got.clear(); this.errors = 0; this.hits = 0; this.deltas = []; this.fx = [];
     this.setWindows();
-    this.finished = false; this.endBeat = this.evs.reduce((m, e) => Math.max(m, e.t + e.d), 0);
-    this.view = this.steps.length ? this.steps[0].t : 0;
+    this.lap = 1; this.lastLap = ''; this.finished = false; this.endBeat = this.evs.reduce((m, e) => Math.max(m, e.t + e.d), 0);
+    this.view = this.steps.length ? this.steps[0].t : this.from();
     $('#overlay').hidden = true; this.status();
   },
   setWindows(){
@@ -668,32 +778,49 @@ const fall = {
   stop(){ this.run = null; $('#listenBtn').textContent = 'Listen'; },
   ui(){
     const timed = cfg.mode === 'timed';
-    $('#tempoBox').hidden = !timed; $('#metroBox').hidden = !timed;
-    $('#tempoVal').textContent = cfg.tempo + '%';
+    $('#metroBox').hidden = !timed;
+    $('#tempoVal').textContent = cfg.tempo + '%'; $('#tempo').value = cfg.tempo;
+    $$('#speedSeg button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.v === cfg.tempo)));
+    const pinned = this.pins().includes(cfg.song);
+    $('#pinBtn').setAttribute('aria-pressed', String(pinned)); $('#pinBtn').textContent = pinned ? '★ Pinned' : '☆ Pin';
+    $('#loopBtn').setAttribute('aria-pressed', String(!!this.loop)); $('#loopBox').hidden = !this.loop;
+    if(this.loop){ $('#loVal').textContent = this.loop.a; $('#hiVal').textContent = this.loop.b; }
     $('#startBtn').textContent = timed ? 'Start' : 'Restart';
     $('#listenBtn').hidden = false;
   },
   speed(){ return this.song.bpm * cfg.tempo / 100 / 60; },   // beats per second
   startRun(auto){
-    this.evs.forEach(e => e.s = 0); this.hits = 0; this.errors = 0; this.deltas = []; this.finished = false;
+    this.evs.forEach(e => e.s = 0); this.hits = 0; this.errors = 0; this.deltas = []; this.finished = false; this.lap = 1; this.lastLap = '';
     this.got.clear(); $('#overlay').hidden = true;
-    this.run = { start: performance.now(), auto }; this.lastBi = -99;
+    this.run = { last: performance.now(), beat: this.from() - COUNTIN, auto }; this.lastBi = -99;
     $('#listenBtn').textContent = auto ? 'Stop' : 'Listen';
   },
   tickRun(now){
-    const r = this.run, beat = (now - r.start) / 1000 * this.speed() - COUNTIN;
+    const r = this.run;
+    // adding up small steps lets the speed change in the middle of a run without a jump
+    r.beat += Math.max(0, Math.min(0.25, (now - r.last) / 1000)) * this.speed(); r.last = now;
+    if(this.loop){
+      const len = this.to() - this.from();
+      if(r.auto){ if(r.beat >= this.to() - LOOP_EPS){ r.beat -= len; this.nextLap(''); } }
+      else if(r.beat >= this.to() + 1){   // four clicks between laps: one here, three before the first bar
+        const total = this.evs.filter(e => this.isActive(e)).length;
+        const sum = total ? Math.round(this.hits / total * 100) + '%, extra ' + this.errors : '';
+        r.beat -= len + COUNTIN; this.nextLap(sum);
+      }
+    }
+    const beat = r.beat, resting = beat < this.from() || (this.loop && beat >= this.to());
     this.view = beat;
     const bi = Math.floor(beat);
     if(bi !== this.lastBi){
       this.lastBi = bi;
-      if(beat < 0 || (cfg.metro && !r.auto)) synth.click(((bi % this.song.ts) + this.song.ts) % this.song.ts === 0);
+      if((resting && !(r.auto && this.lap > 1)) || (cfg.metro && !r.auto)) synth.click(((bi % this.song.ts) + this.song.ts) % this.song.ts === 0);
     }
     for(const e of this.evs){
       if(e.s !== 0 || !this.isActive(e)) continue;
       if(r.auto){ if(e.t <= beat){ e.s = 1; synth.play(e.n, Math.max(0.2, Math.min(2.5, e.d / this.speed() * 0.95)), 0, 0.8); } }
       else if(e.t < beat - e.win){ e.s = 2; }
     }
-    if(beat > this.endBeat + 1) this.finish();
+    if(!this.loop && beat > this.endBeat + 1) this.finish();
   },
   finish(){
     const auto = this.run && this.run.auto; this.run = null; this.finished = true; $('#listenBtn').textContent = 'Listen';
@@ -712,7 +839,7 @@ const fall = {
     this.status();
   },
   noteOn(n){
-    if(this.finished) return;
+    if(this.finished || $('#trackDlg').open) return;
     if(cfg.mode === 'wait' && !this.run){
       const st = this.steps[this.si]; if(!st) return;
       if(st.notes.includes(n)){
@@ -730,14 +857,16 @@ const fall = {
   },
   advance(){
     this.si++; this.got.clear();
-    if(this.si >= this.steps.length){ this.finish(); return; }
+    if(this.si >= this.steps.length){ this.loop ? this.nextLap(this.errors + (this.errors === 1 ? ' error' : ' errors')) : this.finish(); }
   },
   status(){
     const el = $('#fallStatus');
-    if(cfg.mode === 'wait' && !this.run){
-      el.textContent = this.finished ? 'Done' : 'Step ' + Math.min(this.si + 1, this.steps.length) + ' of ' + this.steps.length + ' · errors ' + this.errors;
+    const lap = this.loop ? 'Lap ' + this.lap + ' · ' : '', prev = this.lastLap ? ' · last lap: ' + this.lastLap : '';
+    if(!this.steps.length && !this.run) el.textContent = this.loop ? 'No notes for this hand in these bars' : 'No notes for this hand';
+    else if(cfg.mode === 'wait' && !this.run){
+      el.textContent = this.finished ? 'Done' : lap + 'Step ' + Math.min(this.si + 1, this.steps.length) + ' of ' + this.steps.length + ' · errors ' + this.errors + prev;
     }else if(this.run){
-      el.textContent = this.run.auto ? 'Listening' : 'Hits ' + this.hits + ' · extra ' + this.errors;
+      el.textContent = this.run.auto ? lap + 'Listening' : lap + 'Hits ' + this.hits + ' · extra ' + this.errors + prev;
     }else{
       el.textContent = this.finished ? 'Done' : 'Press "Start": four clicks, then the notes fall in tempo';
     }
@@ -748,17 +877,21 @@ const fall = {
       const buf = await file.arrayBuffer(), res = parseMidi(buf);
       const title = file.name.replace(/\.(mid|midi)$/i, '');
       const id = 'u' + Date.now().toString(36);
-      const rec = { id, title, bpm: res.bpm, ts: res.ts, ev: res.events.map(e => [e.t, e.d, e.n, e.h === 'R' ? 1 : 0]) };
+      const rec = { id, title, bpm: res.bpm, ts: res.ts, parts: res.parts, ev: res.ev };
       const saved = lib.add(rec); if(!saved) rec.unsaved = true;
       this.userSongs().push(rec);
       this.fillSongs(); this.loadSong(id);
       if(!saved) alert_('The song works now, but the browser would not keep it: storage is full or blocked. Your other songs were kept. Delete one you no longer need and import this file again.');
-      diag.log('Loaded "' + title + '": ' + res.events.length + ' notes, ' + res.bpm + ' bpm' + (res.cut ? ' (trimmed to 6000 notes)' : ''));
+      if(saved && res.parts.length > 1) picker.open(rec);
+      diag.log('Loaded "' + title + '": ' + res.parts.length + ' parts, ' + res.ev.length + ' notes, ' + res.bpm + ' bpm' + (res.cut ? ' (trimmed to ' + MAX_NOTES + ' notes)' : ''));
     }catch(e){ alert_(e.message || String(e)); }
     $('#midiFile').value = '';
   },
   deleteSong(){
-    const id = cfg.song; lib.remove(id); this.cache = this.userSongs().filter(s => s.id !== id);
+    const id = cfg.song; if(!confirm('Delete "' + this.song.title + '" from this device?')) return;
+    lib.remove(id); store.set('pins', this.pins().filter(x => x !== id));
+    const loops = store.get('loops', {}); delete loops[id]; store.set('loops', loops);
+    this.cache = this.userSongs().filter(s => s.id !== id);
     this.fillSongs(); this.loadSong(BUILTIN[0].id);
   },
 
@@ -768,7 +901,7 @@ const fall = {
     else if(cfg.mode === 'wait'){
       const st = this.steps[Math.min(this.si, this.steps.length - 1)];
       if(st) this.view += (st.t - this.view) * Math.min(1, dt * 16);
-    }else if(!this.finished){ this.view += (0 - this.view) * Math.min(1, dt * 9); }
+    }else if(!this.finished){ this.view += (this.from() - this.view) * Math.min(1, dt * 9); }
     // targets on the keyboard
     const tg = new Map();
     if(!this.finished){
@@ -796,6 +929,7 @@ const fall = {
     const ts = this.song.ts || 4; g.strokeStyle = '#2a3247'; g.lineWidth = 1; g.beginPath();
     for(let b = Math.floor(view / ts) * ts; yOf(b) > -10; b += ts){ const y = Math.round(yOf(b)) + .5; if(y < H){ g.moveTo(0, y); g.lineTo(W, y); } }
     g.stroke();
+    if(this.loop) for(const b of [this.from(), this.to()]){ const y = Math.round(yOf(b)); if(y > 0 && y < H){ g.fillStyle = COL.good; g.fillRect(0, y - 1, W, 3); } }
     const cur = (cfg.mode === 'wait' && !this.run) ? this.steps[this.si] : null;
     g.textAlign = 'center'; g.textBaseline = 'middle';
     for(const e of this.evs){
@@ -815,6 +949,11 @@ const fall = {
         g.fillText(noteName(e.n), x + w / 2, y1 - 15);
       }
     }
+    g.font = '600 13px system-ui,sans-serif';   // bar numbers, on top of the notes
+    for(let b = Math.max(0, Math.floor(view / ts)) * ts; yOf(b) > -10; b += ts){
+      const t = String(b / ts + 1), w = g.measureText(t).width + 10, y = yOf(b);
+      g.fillStyle = 'rgba(18,21,29,.85)'; g.fillRect(0, y - 20, w, 18); g.fillStyle = '#b9c3d8'; g.fillText(t, w / 2, y - 11);
+    }
     g.fillStyle = '#d7deef'; g.fillRect(0, H - 3, W, 3);
     const nowT = performance.now();
     this.fx = this.fx.filter(f => nowT - f.t < 420);
@@ -823,8 +962,8 @@ const fall = {
       g.globalAlpha = (1 - a) * 0.9; g.strokeStyle = f.c; g.lineWidth = 3; g.beginPath();
       g.ellipse(k.x + k.w / 2, H - 22, 12 + a * 40, 7 + a * 22, 0, 0, 7); g.stroke(); g.globalAlpha = 1;
     }
-    if(this.run && !this.run.auto && view < 0){
-      g.fillStyle = 'rgba(255,255,255,.9)'; g.font = '700 64px system-ui,sans-serif'; g.fillText(String(Math.ceil(-view)), W / 2, H * 0.4);
+    if(this.run && !this.run.auto && view < this.from()){
+      g.fillStyle = 'rgba(255,255,255,.9)'; g.font = '700 64px system-ui,sans-serif'; g.fillText(String(Math.ceil(this.from() - view)), W / 2, H * 0.4);
     }
   },
   tick(now, dt){ this.update(now, dt); this.draw(); }
@@ -833,6 +972,58 @@ function roundRect(g, x, y, w, h, r){
   r = Math.min(r, w / 2, h / 2); g.beginPath();
   g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
 }
+/* ---------- choosing the parts of a MIDI file ---------- */
+const picker = {
+  rec: null, hands: [], timers: [], playing: -1,
+  init(){
+    $('#trackCancel').addEventListener('click', () => $('#trackDlg').close());
+    $('#trackDlg').addEventListener('close', () => this.hush());
+    $('#trackOk').addEventListener('click', () => this.save());
+    $('#trackList').addEventListener('click', e => {
+      const b = e.target.closest('button'); if(!b) return;
+      const i = +b.closest('.trk').dataset.i;
+      if(b.dataset.v){ this.hands[i] = b.dataset.v; this.paint(); }
+      else this.playing === i ? this.hush() : this.play(i);
+    });
+  },
+  open(rec){
+    if(!rec || !rec.parts) return;
+    fall.reset(); this.rec = rec; this.hands = rec.parts.map(p => p.hand);
+    $('#trackSub').textContent = rec.title + ' · drums are left out. Split puts notes from middle C up in the right hand and the rest in the left.';
+    $('#trackList').innerHTML = rec.parts.map((p, i) => '<div class="trk" data-i="' + i + '"><div class="trkName">' + esc(p.name) +
+      '<small>' + (p.inst && p.inst !== p.name ? esc(p.inst) + ' · ' : '') + p.count + (p.count === 1 ? ' note' : ' notes') + ' · ' + noteName(p.lo, true) + ' to ' + noteName(p.hi, true) + '</small></div>' +
+      '<button class="hear">Hear it</button><div class="seg">' +
+      [['R', 'Right'], ['L', 'Left'], ['S', 'Split'], ['-', 'Off']].map(([v, t]) => '<button data-v="' + v + '">' + t + '</button>').join('') + '</div></div>').join('');
+    this.paint(); $('#trackDlg').showModal(); $('#trackList').scrollTop = 0;
+  },
+  paint(){
+    $$('#trackList .trk').forEach((row, i) => {
+      $$('[data-v]', row).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === this.hands[i])));
+      $('.hear', row).textContent = this.playing === i ? 'Stop' : 'Hear it';
+    });
+    const n = this.hands.filter(h => h !== '-').length;
+    $('#trackOk').disabled = !n; $('#trackOk').style.opacity = n ? 1 : .45;
+    $('#trackMsg').textContent = n ? n + ' of ' + this.hands.length + ' parts on' : 'Turn on at least one part';
+  },
+  play(i){   // about ten seconds, from the part's first note
+    this.hush(); synth.ensure(); this.playing = i;
+    const ev = this.rec.ev.filter(e => e[3] === i), spb = 60 / this.rec.bpm; let end = 0;
+    for(const [t, d, n] of ev){
+      const at = (t - ev[0][0]) * spb; if(at > 10) break;
+      const len = Math.max(0.2, Math.min(2.5, d * spb)); end = Math.max(end, at + len);
+      this.timers.push(setTimeout(() => synth.play(n, len), at * 1000));
+    }
+    this.timers.push(setTimeout(() => this.hush(), end * 1000)); this.paint();
+  },
+  hush(){ this.timers.forEach(clearTimeout); this.timers = []; if(this.playing >= 0){ this.playing = -1; this.paint(); } },
+  save(){
+    const rec = this.rec; rec.parts.forEach((p, i) => { p.hand = this.hands[i]; });
+    const ok = rec.unsaved || lib.update(rec);
+    const loops = store.get('loops', {}); delete loops[rec.id]; store.set('loops', loops);   // bar numbers can shift
+    $('#trackDlg').close(); fall.loadSong(rec.id);
+    if(!ok) alert_('The parts are set for now, but the browser would not save the choice: storage is full or blocked.');
+  }
+};
 function alert_(msg){
   const ov = $('#overlay'); ov.hidden = false;
   ov.innerHTML = '<h2>Something went wrong</h2><p>' + esc(msg) + '</p><button id="ovBtn" class="primary">Got it</button>';
